@@ -5,6 +5,7 @@ import { MealPicker } from "../components/MealPicker";
 import { Sheet, SheetHeader } from "../components/Sheet";
 import { SwipeRow } from "../components/SwipeRow";
 import { useUi } from "../components/UiProvider";
+import { WeekNav } from "../components/WeekNav";
 import { dinersText } from "../lib/format";
 import { avoidedIn } from "../lib/avoid";
 import { canMove } from "../lib/planEdit";
@@ -19,7 +20,7 @@ import {
   type PlanSlot,
 } from "../lib/planning";
 import { dayTitle, planText } from "../lib/shopping";
-import { addDays, mondayOf, todayIso, weekName, weekRange } from "../lib/week";
+import { addDays, mondayOf, todayIso } from "../lib/week";
 import { useStore } from "../store/StoreProvider";
 import { isReady, planKey, required } from "../store/selectors";
 
@@ -151,6 +152,7 @@ function SlotRow({
   const pick = () =>
     openSheet((close) => (
       <MealPicker
+        week={week}
         slot={slot}
         currentId={entry.kind === "cook" ? entry.mealId : undefined}
         onPick={(m) => {
@@ -325,43 +327,6 @@ function SlotRow({
   );
 }
 
-function WeekNav({
-  week,
-  min,
-  max,
-  onChange,
-}: {
-  week: string;
-  min: string;
-  max: string;
-  onChange: (week: string) => void;
-}) {
-  return (
-    <div className="week-nav">
-      <button
-        className="round small"
-        disabled={week <= min}
-        onClick={() => onChange(addDays(week, -7))}
-        aria-label="Semaine précédente"
-      >
-        ‹
-      </button>
-      <div className="week-label">
-        <b>{weekName(week)}</b>
-        <span className="note">{weekRange(week)}</span>
-      </div>
-      <button
-        className="round small"
-        disabled={week >= max}
-        onClick={() => onChange(addDays(week, 7))}
-        aria-label="Semaine suivante"
-      >
-        ›
-      </button>
-    </div>
-  );
-}
-
 export function PlanView({ onSwipe, onShop }: { onSwipe: () => void; onShop: () => void }) {
   const { state, catalogue, dispatch, buildPlan } = useStore();
   const { toast, copy } = useUi();
@@ -385,6 +350,7 @@ export function PlanView({ onSwipe, onShop }: { onSwipe: () => void; onShop: () 
   };
 
   const plan = state.plans[week];
+  const ready = editable && isReady(state, catalogue);
   const nav = <WeekNav week={week} min={min} max={addDays(thisMonday, 7)} onChange={navigate} />;
 
   if (!plan) {
@@ -395,10 +361,9 @@ export function PlanView({ onSwipe, onShop }: { onSwipe: () => void; onShop: () 
         {editable ? (
           <EmptyState scene="empty-plan" icon="🗓" title="Pas encore de planning" inline>
             <p className="note">
-              Choisis au moins {need.dinners} dîners et {need.lunches} midis de saison, puis crée
-              ton planning.
+              Pour cette semaine, choisis au moins {need.dinners} dîners et {need.lunches} midis de saison.
             </p>
-            {isReady(state, catalogue) ? (
+            {ready ? (
               <button className="cta inline" onClick={buildPlan}>
                 Créer mon planning ✨
               </button>
@@ -427,17 +392,16 @@ export function PlanView({ onSwipe, onShop }: { onSwipe: () => void; onShop: () 
   return (
     <>
       {nav}
-      {editable && plan.key !== planKey(state, catalogue) && (
+      {ready && plan.key !== planKey(state, catalogue) && (
         <div className="warn">
-          Tes plats, les convives ou les réglages ont changé depuis ce tirage. Refais un tirage pour
-          en tenir compte : les plats verrouillés 🔒 restent.
+          Tes choix ou tes réglages ont changé. Un nouveau tirage gardera les plats verrouillés 🔒.
         </div>
       )}
       <p className="note plan-summary">
         {cooks} repas à cuisiner · {leftovers} de restes
       </p>
       <div className="row spaced-bottom">
-        {editable && (
+        {ready ? (
           <button
             className="cta ghost"
             onClick={() => {
@@ -446,6 +410,10 @@ export function PlanView({ onSwipe, onShop }: { onSwipe: () => void; onShop: () 
             }}
           >
             🔀 Autre tirage
+          </button>
+        ) : editable && (
+          <button className="cta ghost" onClick={onSwipe}>
+            Choisir des plats
           </button>
         )}
         <button

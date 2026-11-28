@@ -7,7 +7,7 @@ import type { Meal, Rating } from "../data/types";
 import { builtInMeal, makeCatalogue, type MealLookup } from "../lib/catalogue";
 import { avoidedIn } from "../lib/avoid";
 import { applyDiners, clearSlot, moveMeal, placeMeal } from "../lib/planEdit";
-import { fromIso, mondayOf } from "../lib/week";
+import { fromIso, mondayOf, toIso } from "../lib/week";
 import {
   DEFAULT_HABITS,
   defaultDiners,
@@ -42,11 +42,15 @@ export interface Settings {
   weeknightMinutes: number | null;
 }
 
+export type WeeklyChoice = "liked" | "passed";
+
 export interface Household {
   /** Deck order, shuffled once so the deck is stable across visits. Meals missing from it go last. */
   order: string[];
-  liked: string[];
-  noped: string[];
+  /** Choices by Monday and dish id. A dish can be considered again in a different week. */
+  weeklyChoices: Record<string, Record<string, WeeklyChoice>>;
+  /** Dishes excluded from the deck and automatic planning across all weeks. */
+  discarded: string[];
   /** Monday of the week being planned: this week or the next. */
   week: string;
   /** Plans by Monday. Past weeks are the household's history. */
@@ -64,11 +68,10 @@ export type DinersField = keyof Diners;
 
 /** Actions say the value they want rather than toggling, so two people acting at once never cancel each other. */
 export type HouseholdAction =
-  | { type: "swipe"; id: string; liked: boolean }
-  | { type: "unswipe"; id: string }
-  | { type: "reviewNoped" }
-  | { type: "unlike"; id: string }
-  | { type: "like"; id: string }
+  | { type: "setWeeklyChoice"; week: string; id: string; choice: WeeklyChoice | null; ifChoice?: WeeklyChoice }
+  | { type: "reviewPassed"; week: string }
+  | { type: "resetWeeklyChoices"; week: string }
+  | { type: "setDiscarded"; id: string; value: boolean }
   | { type: "setWeek"; week: string }
   /** A freshly drawn plan. Plans of weeks before `keepFrom` are dropped from the history. */
   | { type: "setPlan"; week: string; slots: Plan; key: string; keepFrom: string }
@@ -86,11 +89,9 @@ export type HouseholdAction =
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "rate"; id: string; rating: Rating | null }
   | { type: "setKidsLike"; id: string; value: boolean }
-  | { type: "saveMeal"; meal: Meal }
+  | { type: "saveMeal"; meal: Meal; week?: string }
   /** Deletes one of the household's own dishes, or brings a built-in dish back to its original recipe. */
-  | { type: "deleteMeal"; id: string }
-  /** Every dish back in the deck, in the given order. */
-  | { type: "resetChoices"; order: string[] };
+  | { type: "deleteMeal"; id: string };
 
 const MAX_DINERS = 12;
 
@@ -103,8 +104,8 @@ export const defaultSettings = (): Settings => ({
 
 export const freshHousehold = (order: string[], week: string): Household => ({
   order,
-  liked: [],
-  noped: [],
+  weeklyChoices: {},
+  discarded: [],
   week,
   plans: {},
   diners: defaultDiners(),
@@ -126,6 +127,13 @@ const flags = (value: unknown): Record<string, boolean> =>
 const isSlotIndex = (value: unknown): value is number =>
   Number.isInteger(value) && (value as number) >= 0 && (value as number) < SLOT_COUNT;
 const isWeek = (value: unknown): value is string => isString(value) && /^\d{4}-\d{2}-\d{2}$/.test(value);
+const isMonday = (value: unknown): value is string => {
+  if (!isWeek(value)) return false;
+  const date = fromIso(value);
+  return date.getDay() === 1 && toIso(date) === value;
+};
+const isWeeklyChoice = (value: unknown): value is WeeklyChoice => value === "liked" || value === "passed";
+const canSwipe = (meal: Meal | undefined) => !!meal && meal.type !== "fixed" && !meal.course;
 
 export function isMeal(value: unknown): value is Meal {
   return (
@@ -223,6 +231,15 @@ export function normalizeHousehold(value: unknown, fallbackWeek: string): Househ
     : [];
   const lookup = makeCatalogue(customMeals).get;
   const known = (ids: unknown) => strings(ids).filter((id) => lookup(id));
+  // Global swipes saved before weekly choices had no week attached. Keep the saved plans and start weekly choices fresh.
+  const weeklyChoices: Household["weeklyChoices"] = {};
+  for (const [week, choices] of Object.entries(isObject(stored.weeklyChoices) ? stored.weeklyChoices : {})) {
+    if (!isMonday(week) || !isObject(choices)) continue;
+    const valid = Object.entries(choices).filter(
+      (entry): entry is [string, WeeklyChoice] => canSwipe(lookup(entry[0])) && isWeeklyChoice(entry[1]),
+    );
+    if (valid.length) weeklyChoices[week] = Object.fromEntries(valid);
+  }
   const plans: Record<string, WeekPlan> = {};
   for (const [week, plan] of Object.entries(isObject(stored.plans) ? stored.plans : {})) {
     if (!isWeek(week) || !isObject(plan) || !isPlan(plan.slots)) continue;
@@ -236,8 +253,8 @@ export function normalizeHousehold(value: unknown, fallbackWeek: string): Househ
   const diners = Array.isArray(stored.diners) && stored.diners.length === SLOT_COUNT ? stored.diners : [];
   return {
     order: known(stored.order),
-    liked: known(stored.liked),
-    noped: known(stored.noped),
+    weeklyChoices,
+    discarded: [...new Set(strings(stored.discarded).filter((id) => canSwipe(lookup(id))))],
     // Weeks always start on a Monday, whatever was stored.
     week: mondayOf(fromIso(isWeek(stored.week) ? stored.week : fallbackWeek)),
     plans,
@@ -259,11 +276,10 @@ export function normalizeHousehold(value: unknown, fallbackWeek: string): Househ
 }
 
 const ACTION_TYPES = new Set<HouseholdAction["type"]>([
-  "swipe",
-  "unswipe",
-  "reviewNoped",
-  "unlike",
-  "like",
+  "setWeeklyChoice",
+  "reviewPassed",
+  "resetWeeklyChoices",
+  "setDiscarded",
   "setWeek",
   "setPlan",
   "placeMeal",
@@ -282,7 +298,6 @@ const ACTION_TYPES = new Set<HouseholdAction["type"]>([
   "setKidsLike",
   "saveMeal",
   "deleteMeal",
-  "resetChoices",
 ]);
 
 /** Shape check for actions received from another phone. The reducer also ignores values it can't apply. */
@@ -298,6 +313,23 @@ const withoutKey = <T>(record: Record<string, T>, key: string) =>
 const setFlag = (record: Record<string, boolean>, key: string, value: boolean) =>
   value ? { ...record, [key]: true } : withoutKey(record, key);
 
+function withWeeklyChoices(state: Household, week: string, choices: Record<string, WeeklyChoice>): Household {
+  return {
+    ...state,
+    weeklyChoices: Object.keys(choices).length
+      ? { ...state.weeklyChoices, [week]: choices }
+      : withoutKey(state.weeklyChoices, week),
+  };
+}
+
+function removeDishChoices(weeklyChoices: Household["weeklyChoices"], id: string): Household["weeklyChoices"] {
+  return Object.fromEntries(
+    Object.entries(weeklyChoices)
+      .map(([week, choices]) => [week, withoutKey(choices, id)] as const)
+      .filter(([, choices]) => Object.keys(choices).length),
+  );
+}
+
 function updatePlan(state: Household, week: string, update: (plan: WeekPlan) => WeekPlan): Household {
   const plan = state.plans[week];
   return plan ? { ...state, plans: { ...state.plans, [week]: update(plan) } } : state;
@@ -308,7 +340,7 @@ function withDiners(state: Household, diners: Diners[]): Household {
   const lookup = makeCatalogue(state.customMeals).get;
   const habitFor = (slot: number) => {
     const habit = state.settings.habits.find((h) => h.slot === slot);
-    const meal = habit && lookup(habit.mealId);
+    const meal = habit && !state.discarded.includes(habit.mealId) && lookup(habit.mealId);
     return meal && fitsDiet(meal, state.settings.diet) && !avoidedIn(meal, state.settings.avoid).length ? meal : undefined;
   };
   const next = { ...state, diners };
@@ -318,28 +350,37 @@ function withDiners(state: Household, diners: Diners[]): Household {
 export function householdReducer(state: Household, action: HouseholdAction): Household {
   const lookup = () => makeCatalogue(state.customMeals).get;
   switch (action.type) {
-    case "swipe":
-    case "like":
-    case "unlike": {
-      if (!isString(action.id)) return state;
-      const liked = action.type === "like" || (action.type === "swipe" && action.liked === true);
-      return {
-        ...state,
-        liked: liked ? [...without(state.liked, action.id), action.id] : without(state.liked, action.id),
-        noped: liked ? without(state.noped, action.id) : [...without(state.noped, action.id), action.id],
-      };
+    case "setWeeklyChoice": {
+      const { week, id, choice, ifChoice } = action;
+      if (!isMonday(week) || !isString(id) || !canSwipe(lookup()(id)) || state.discarded.includes(id)) return state;
+      if (choice !== null && !isWeeklyChoice(choice)) return state;
+      const choices = state.weeklyChoices[week] ?? {};
+      if (ifChoice !== undefined && ifChoice !== choices[id]) return state;
+      return withWeeklyChoices(state, week, choice === null ? withoutKey(choices, id) : { ...choices, [id]: choice });
     }
-    case "unswipe":
-      return { ...state, liked: without(state.liked, action.id), noped: without(state.noped, action.id) };
-    case "reviewNoped":
-      return { ...state, noped: [] };
+    case "reviewPassed": {
+      if (!isMonday(action.week) || !state.weeklyChoices[action.week]) return state;
+      const choices = Object.entries(state.weeklyChoices[action.week]!).filter(([, choice]) => choice === "liked");
+      return withWeeklyChoices(state, action.week, Object.fromEntries(choices));
+    }
+    case "resetWeeklyChoices":
+      return isMonday(action.week) ? withWeeklyChoices(state, action.week, {}) : state;
+    case "setDiscarded": {
+      const { id, value } = action;
+      if (!isString(id) || typeof value !== "boolean" || !canSwipe(lookup()(id))) return state;
+      if (state.discarded.includes(id) === value) return state;
+      return { ...state, discarded: value ? [...state.discarded, id] : without(state.discarded, id) };
+    }
     case "setWeek":
-      return isWeek(action.week) ? { ...state, week: action.week } : state;
+      return isMonday(action.week) ? { ...state, week: action.week } : state;
     case "setPlan": {
       if (!isWeek(action.week) || !isPlan(action.slots)) return state;
       const kept = Object.entries(state.plans).filter(([week]) => !isWeek(action.keepFrom) || week >= action.keepFrom);
       return {
         ...state,
+        weeklyChoices: isWeek(action.keepFrom)
+          ? Object.fromEntries(Object.entries(state.weeklyChoices).filter(([week]) => week >= action.keepFrom))
+          : state.weeklyChoices,
         plans: {
           ...Object.fromEntries(kept),
           [action.week]: {
@@ -448,18 +489,20 @@ export function householdReducer(state: Household, action: HouseholdAction): Hou
           ...state,
           customMeals,
           order: without(state.order, meal.id),
-          liked: without(state.liked, meal.id),
-          noped: without(state.noped, meal.id),
+          weeklyChoices: removeDishChoices(state.weeklyChoices, meal.id),
+          discarded: without(state.discarded, meal.id),
         };
       // An edit (of a built-in dish, or of their own) replaces the saved version, if any.
       if (meal.edited || state.customMeals.some((m) => m.id === meal.id)) return { ...state, customMeals };
-      // A dish the household adds is one they like.
-      return {
+      // A main dish the household adds is kept for the week they were planning when they saved it.
+      const next = {
         ...state,
-        customMeals: [...state.customMeals, meal],
+        customMeals,
         order: [meal.id, ...without(state.order, meal.id)],
-        liked: [...without(state.liked, meal.id), meal.id],
       };
+      return isMonday(action.week)
+        ? withWeeklyChoices(next, action.week, { ...state.weeklyChoices[action.week], [meal.id]: "liked" })
+        : next;
     }
     case "deleteMeal": {
       if (!state.customMeals.some((m) => m.id === action.id)) return state;
@@ -482,12 +525,11 @@ export function householdReducer(state: Household, action: HouseholdAction): Hou
         customMeals,
         plans,
         order: without(state.order, action.id),
-        liked: without(state.liked, action.id),
-        noped: without(state.noped, action.id),
+        weeklyChoices: removeDishChoices(state.weeklyChoices, action.id),
+        discarded: without(state.discarded, action.id),
         settings: { ...state.settings, habits: state.settings.habits.filter((h) => h.mealId !== action.id) },
       };
     }
-    case "resetChoices":
-      return { ...state, order: strings(action.order).filter((id) => lookup()(id)), liked: [], noped: [] };
   }
+  return state;
 }

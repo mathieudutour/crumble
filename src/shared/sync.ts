@@ -5,7 +5,7 @@
 // its own actions immediately on top of the last state the server confirmed, and replays them after each confirmed
 // change ("rebase"). Because the reducer is deterministic, every phone ends up with the server's state.
 
-import { householdReducer, isHouseholdAction, type Household, type HouseholdAction } from "./household";
+import { householdReducer, isHouseholdAction, normalizeHousehold, type Household, type HouseholdAction } from "./household";
 
 export interface Envelope {
   /** Unique per action, so an action resent after a reconnect is applied once. */
@@ -76,7 +76,13 @@ export const visibleState = (sync: ClientSync): Household =>
 export function receive(sync: ClientSync, message: ServerMessage): { sync: ClientSync; resync?: boolean } {
   switch (message.t) {
     case "snapshot":
-      return { sync: { ...sync, confirmed: message.state, version: message.version } };
+      return {
+        sync: {
+          ...sync,
+          confirmed: message.state.weeklyChoices ? message.state : normalizeHousehold(message.state, sync.confirmed.week),
+          version: message.version,
+        },
+      };
     case "applied": {
       if (message.version <= sync.version) return { sync };
       if (message.version !== sync.version + 1) return { sync, resync: true };

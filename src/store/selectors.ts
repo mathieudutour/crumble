@@ -19,7 +19,7 @@ export const fitsHousehold = (s: AppState, meal: Meal) =>
 
 /** In season for the week being planned, and fits the household. */
 export const isAvailable = (s: AppState, meal: Meal | undefined): meal is Meal =>
-  !!meal && isInSeason(meal, seasonMonthOf(s.week)) && fitsHousehold(s, meal);
+  !!meal && !s.discarded.includes(meal.id) && isInSeason(meal, seasonMonthOf(s.week)) && fitsHousehold(s, meal);
 
 /** How many dinners and lunches to like before planning: 5 and 3, fewer if the choice is thin. */
 export function required(s: AppState, catalogue: Catalogue) {
@@ -33,17 +33,25 @@ export function required(s: AppState, catalogue: Catalogue) {
 /** Deck still to swipe, favourites first and dishes they didn't enjoy last. */
 export function remainingIds(s: AppState, catalogue: Catalogue): string[] {
   const rank = (id: string) => (s.ratings[id] === 1 ? 0 : s.ratings[id] === -1 ? 2 : 1);
+  const choices = s.weeklyChoices[s.week];
   // Dishes added since the deck was shuffled (an app update) go at the end.
-  const inOrder = new Set(s.order);
-  const ids = [...s.order, ...catalogue.swipeable.map((m) => m.id).filter((id) => !inOrder.has(id))];
-  return ids
-    .filter((id) => isAvailable(s, catalogue.get(id)) && !s.liked.includes(id) && !s.noped.includes(id))
+  const ids = new Set([...s.order, ...catalogue.swipeable.map((m) => m.id)]);
+  return [...ids]
+    .filter((id) => {
+      const meal = catalogue.get(id);
+      return !choices?.[id] && isAvailable(s, meal) && meal.type !== "fixed" && !meal.course;
+    })
     .sort((a, b) => rank(a) - rank(b));
 }
 
-/** Liked meals available this week. Others are kept and come back with their season. */
+/** Meals kept for the selected week and still available to plan. */
 export const likedMeals = (s: AppState, catalogue: Catalogue): Meal[] =>
-  s.liked.map(catalogue.get).filter((m): m is Meal => isAvailable(s, m) && !m.course);
+  Object.entries(s.weeklyChoices[s.week] ?? {})
+    .filter(([, choice]) => choice === "liked")
+    .map(([id]) => catalogue.get(id))
+    .filter((m): m is Meal => isAvailable(s, m));
+
+export const activeHabits = (s: AppState) => s.settings.habits.filter((habit) => !s.discarded.includes(habit.mealId));
 
 export function counts(s: AppState, catalogue: Catalogue) {
   const liked = likedMeals(s, catalogue);
@@ -63,7 +71,7 @@ export const planKey = (s: AppState, catalogue: Catalogue) =>
       .map((m) => m.id)
       .sort(),
     // Diners are left out: changing them adjusts the plan directly.
-    s.settings,
+    { ...s.settings, habits: activeHabits(s) },
   ]);
 
 /** Days since each meal was last cooked, for meals cooked in the weeks before `week`. */

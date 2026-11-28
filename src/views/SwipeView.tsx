@@ -3,9 +3,12 @@ import { Counts } from "../components/Counts";
 import { EmptyState } from "../components/EmptyState";
 import { flyOut, SwipeCard } from "../components/SwipeCard";
 import { useUi } from "../components/UiProvider";
+import { WeekNav } from "../components/WeekNav";
 import { plural } from "../lib/format";
+import { addDays, mondayOf } from "../lib/week";
 import { useStore } from "../store/StoreProvider";
-import { counts, isReady, remainingIds, required } from "../store/selectors";
+import { counts, isAvailable, isReady, remainingIds, required } from "../store/selectors";
+import { popUndo } from "../store/swipes";
 
 /** Matches the fly-out transition so the deck updates once the card has left. */
 const FLY_OUT_MS = 300;
@@ -18,14 +21,21 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
   const topId = remaining[0];
   const topCard = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
-  const hasPlan = !!state.plans[state.week];
+  const { week } = state;
+  const thisMonday = mondayOf(new Date());
+  const hasPlan = !!state.plans[week];
+  const hasPassed = Object.entries(state.weeklyChoices[week] ?? {}).some(
+    ([id, choice]) => choice === "passed" && isAvailable(state, catalogue.get(id)),
+  );
 
   const ready = isReady(state, catalogue);
-  const wasReady = useRef(ready);
+  const previous = useRef({ week, ready });
   useEffect(() => {
-    if (ready && !wasReady.current) toast("Assez de plats pour un planning ✨");
-    wasReady.current = ready;
-  }, [ready, toast]);
+    if (ready && previous.current.week === week && !previous.current.ready) {
+      toast("Assez de plats pour un planning ✨");
+    }
+    previous.current = { week, ready };
+  }, [week, ready, toast]);
 
   const decide = useCallback(
     (liked: boolean, dy = 0) => {
@@ -34,12 +44,19 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
       busy.current = true;
       flyOut(card, liked, dy);
       setTimeout(() => {
-        dispatch({ type: "swipe", id: topId, liked });
+        dispatch({ type: "swipe", week, id: topId, choice: liked ? "liked" : "passed" });
         busy.current = false;
       }, FLY_OUT_MS);
     },
-    [dispatch, topId],
+    [dispatch, topId, week],
   );
+
+  const discard = () => {
+    if (busy.current || !topId) return;
+    const meal = catalogue.get(topId)!;
+    dispatch({ type: "setDiscarded", id: topId, value: true });
+    toast(`${meal.name} écarté définitivement`, () => dispatch({ type: "setDiscarded", id: topId, value: false }));
+  };
 
   // Arrow keys swipe on desktop, unless a sheet or the cooking mode is open.
   useEffect(() => {
@@ -61,8 +78,14 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
 
   return (
     <>
+      <WeekNav
+        week={week}
+        min={thisMonday}
+        max={addDays(thisMonday, 7)}
+        onChange={(week) => dispatch({ type: "setWeek", week })}
+      />
       <Counts />
-      <div className="deck">
+      <div className="deck" key={week}>
         {topId ? (
           remaining
             .slice(0, 3)
@@ -83,12 +106,9 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
             })
         ) : (
           <EmptyState scene="deck-done" icon="🍽" title="Tu as tout vu !">
-            <p className="note">
-              {state.noped.length ? "Tu peux revoir les plats écartés ou créer ton planning." : "Crée ton planning."}
-            </p>
-            {state.noped.length > 0 && (
-              <button className="cta ghost inline" onClick={() => dispatch({ type: "reviewNoped" })}>
-                Revoir les plats écartés
+            {hasPassed && (
+              <button className="cta ghost inline" onClick={() => dispatch({ type: "reviewPassed", week })}>
+                Revoir les plats passés cette semaine
               </button>
             )}
           </EmptyState>
@@ -98,7 +118,7 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
         <button
           className="round small"
           onClick={() => dispatch({ type: "undo" })}
-          disabled={!state.swipes.length}
+          disabled={!popUndo(state.swipes, state).undo}
           aria-label="Annuler"
           title="Annuler"
         >
@@ -108,8 +128,8 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
           className="round no"
           onClick={() => decide(false)}
           disabled={!topId}
-          aria-label="Passer"
-          title="Passer (←)"
+          aria-label="Passer cette semaine"
+          title="Passer cette semaine (←)"
         >
           ✕
         </button>
@@ -118,11 +138,16 @@ export function SwipeView({ onPlan }: { onPlan: () => void }) {
           onClick={() => decide(true)}
           disabled={!topId}
           aria-label="Garder"
-          title="Garder (→)"
+          title="Garder pour cette semaine (→)"
         >
           ♥
         </button>
       </div>
+      {topId && (
+        <button className="deck-discard" onClick={discard}>
+          Écarter définitivement
+        </button>
+      )}
       {hasPlan ? (
         <button className="cta" onClick={onPlan}>
           Voir mon planning →

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { defaultWeek } from "../src/lib/week";
 import { normalizeHousehold } from "../src/shared/household";
 import { handleMcp } from "../src/shared/mcp";
 import { createTools } from "../src/webmcp/tools";
@@ -54,7 +55,8 @@ export class Household extends DurableObject<Env> {
     // Phones ping to detect dead connections; answered here without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     void ctx.blockConcurrencyWhile(async () => {
-      this.server = await ctx.storage.get<ServerState>(STORAGE_KEY);
+      const stored = await ctx.storage.get<ServerState>(STORAGE_KEY);
+      this.server = stored && { ...stored, household: normalizeHousehold(stored.household, defaultWeek()) };
     });
   }
 
@@ -149,7 +151,6 @@ export class Household extends DurableObject<Env> {
     const tools = createTools({
       getState: () => ({ ...working.household, swipes: [] }),
       dispatch: (action) => {
-        if (action.type === "undo") return;
         const { server, reply } = applyOnServer(working, { id: crypto.randomUUID(), action });
         if (reply.t !== "applied") return;
         working = server;

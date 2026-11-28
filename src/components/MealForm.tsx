@@ -70,7 +70,7 @@ export function MealForm({
   course?: Course;
   onClose: () => void;
 }) {
-  const { dispatch, catalogue } = useStore();
+  const { dispatch, catalogue, state } = useStore();
   const { toast } = useUi();
   const listId = useId();
   const knownIngredients = [...new Set(catalogue.all.flatMap((m) => m.ingredients.map(([n]) => n)))].sort((a, b) => a.localeCompare(b, "fr"));
@@ -105,6 +105,7 @@ export function MealForm({
       .map((r) => [r.name.trim(), Math.max(0, Number(r.quantity.replace(",", ".")) || 1), r.unit]);
     dispatch({
       type: "saveMeal",
+      week: state.week,
       meal: {
         // Fields the form doesn't show (a quiche scaling by whole quiches) carry over.
         ...meal,

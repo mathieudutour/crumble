@@ -23,14 +23,15 @@ import { shoppingList, splitPantry } from "../lib/shopping";
 import { stepText } from "../lib/steps";
 import { mealTimeLabel, parseMealTime } from "../lib/time";
 import { addDays, mondayOf, weekName, weekRange } from "../lib/week";
+import type { HouseholdAction } from "../shared/household";
 import { drawPlan, emptyPlan } from "../store/plan";
 import { counts, isAvailable, isReady, planKey, required } from "../store/selectors";
-import type { Action, AppState } from "../store/types";
+import type { AppState } from "../store/types";
 
 /** What the tools need from the app. */
 export interface CrumbleApi {
   getState: () => AppState;
-  dispatch: (action: Action) => void;
+  dispatch: (action: HouseholdAction) => void;
   /** Tells the person what the agent just did. */
   notify: (message: string) => void;
   now: () => Date;
@@ -100,7 +101,7 @@ function dishSummary(state: AppState, meal: Meal) {
     vegetarian: isVegetarian(meal),
     pork: hasPork(meal),
     fish: hasFish(meal),
-    household: state.liked.includes(meal.id) ? "liked" : state.noped.includes(meal.id) ? "passed" : "not decided",
+    household: state.discarded.includes(meal.id) ? "discarded" : state.weeklyChoices[state.week]?.[meal.id] ?? "not decided",
     rating: state.ratings[meal.id] === 1 ? "love" : state.ratings[meal.id] === -1 ? "meh" : undefined,
     kids_like: !!state.kidsLike[meal.id] || undefined,
     own_dish: !!meal.custom || undefined,
@@ -200,7 +201,8 @@ export function createTools(api: CrumbleApi): Tool[] {
   };
 
   const describePlan = (weekStart: string) => {
-    const { state, catalogue } = context();
+    const { state: current, catalogue } = context();
+    const state = { ...current, week: weekStart };
     const plan = state.plans[weekStart];
     const header = { week: weekStart, label: `${weekName(weekStart, api.now())}, ${weekRange(weekStart)}` };
     if (!plan) {
@@ -250,7 +252,7 @@ export function createTools(api: CrumbleApi): Tool[] {
     };
     return {
       ...header,
-      out_of_date: weekStart === state.week && plan.key !== planKey(state, catalogue),
+      out_of_date: plan.key !== planKey(state, catalogue),
       days: DAYS.map((name, d) => ({
         day: name.toLowerCase(),
         date: addDays(weekStart, d),
@@ -328,8 +330,9 @@ export function createTools(api: CrumbleApi): Tool[] {
       name: "search_dishes",
       title: "Chercher des plats",
       description:
-        "Search the household's dishes (built-in and their own, starters and desserts included) by name or ingredient. By default only dishes in season for the planned week and allowed by the household's diet are returned.",
+        "Search recipes by name or ingredient. By default, results are in season for the requested week, fit the household's settings and are eligible for planning.",
       inputSchema: object({
+        week,
         query: {
           type: "string",
           description: "Words to look for in the dish name or its ingredients. Leave empty to list.",
@@ -338,25 +341,26 @@ export function createTools(api: CrumbleApi): Tool[] {
         course: { type: "string", enum: ["main", "starter", "dessert"] },
         household: {
           type: "string",
-          enum: ["liked", "passed", "not decided"],
-          description: "Filter by the household's choice.",
+          enum: ["liked", "passed", "not decided", "discarded"],
+          description: "Filter by the choice for the requested week or by permanent discard.",
         },
         include_unavailable: {
           type: "boolean",
-          description: "Also return dishes out of season or excluded by the diet.",
+          description: "Also return dishes out of season, excluded by the diet or permanently discarded.",
         },
         limit: { type: "integer", minimum: 1, maximum: 120, description: "Defaults to 30." },
       }),
       annotations: read,
       run: (input) => {
-        const { state, catalogue } = context();
+        const { state: current, catalogue } = context();
+        const state = { ...current, week: weekOf(input, false) };
         const words = normalize(String(input.query ?? ""))
           .split(" ")
           .filter(Boolean);
         const matches = catalogue.all
           .filter((m) => m.type !== "fixed")
           .filter((m) => !input.course || COURSES[m.course ?? "plat"] === input.course)
-          .filter((m) => input.include_unavailable === true || isAvailable(state, m))
+          .filter((m) => input.include_unavailable === true || input.household === "discarded" || isAvailable(state, m))
           .filter(
             (m) => !input.type || (!m.course && (input.type === "lunch" ? m.type !== "dinner" : m.type !== "lunch")),
           )
@@ -440,30 +444,38 @@ export function createTools(api: CrumbleApi): Tool[] {
       name: "set_dish_preference",
       title: "Garder ou écarter un plat",
       description:
-        "Like a dish (it can then be planned), pass on it, or reset it to undecided. Same as swiping right or left in the app.",
-      inputSchema: object({ dish_id: dishId, preference: { type: "string", enum: ["like", "pass", "undecided"] } }, [
+        "Like a dish, pass on it, or reset it to undecided for the requested week. Use discard to hide it from all weeks, or restore to make it available again.",
+      inputSchema: object({ dish_id: dishId, week, preference: { type: "string", enum: ["like", "pass", "undecided", "discard", "restore"] } }, [
         "dish_id",
         "preference",
       ]),
       run: (input) => {
-        const { catalogue } = context();
+        const { state, catalogue } = context();
         const dish = getDish(catalogue, input.dish_id);
-        const action: Action =
-          input.preference === "like"
-            ? { type: "like", id: dish.id }
-            : input.preference === "pass"
-              ? { type: "unlike", id: dish.id }
-              : { type: "unswipe", id: dish.id };
-        api.dispatch(action);
-        api.notify(
-          `🤖 ${dish.name} : ${input.preference === "like" ? "gardé" : input.preference === "pass" ? "écarté" : "à revoir"}`,
-        );
-        const after = context();
+        if (dish.course || dish.type === "fixed") throw new ToolError("Only swipeable main dishes have these choices.");
+        const weekStart = weekOf(input, false);
+        const preference = input.preference;
+        let notice: string;
+        if (preference === "discard" || preference === "restore") {
+          api.dispatch({ type: "setDiscarded", id: dish.id, value: preference === "discard" });
+          notice = preference === "discard" ? "écarté définitivement" : "réintégré";
+        } else {
+          if (preference !== "like" && preference !== "pass" && preference !== "undecided") {
+            throw new ToolError("Unknown dish preference.");
+          }
+          if (state.discarded.includes(dish.id)) throw new ToolError("Restore this dish before choosing it for a week.");
+          const choice = preference === "like" ? "liked" : preference === "pass" ? "passed" : null;
+          api.dispatch({ type: "setWeeklyChoice", week: weekStart, id: dish.id, choice });
+          notice = preference === "like" ? "gardé pour la semaine" : preference === "pass" ? "passé pour la semaine" : "à revoir";
+        }
+        api.notify(`🤖 ${dish.name} · ${notice}`);
+        const after = { ...api.getState(), week: weekStart };
         return {
           dish: dish.name,
-          liked: counts(after.state, after.catalogue),
-          needed: required(after.state, after.catalogue),
-          can_generate_plan: isReady(after.state, after.catalogue),
+          week: weekStart,
+          liked: counts(after, catalogue),
+          needed: required(after, catalogue),
+          can_generate_plan: isReady(after, catalogue),
         };
       },
     }),
@@ -494,13 +506,13 @@ export function createTools(api: CrumbleApi): Tool[] {
     tool({
       name: "add_own_dish",
       title: "Ajouter un plat de la maison",
-      description: `Add one of the household's own recipes. A main dish is liked straight away, so it can be planned; a starter or dessert is added to meals with set_extra. ${RECIPE_NOTES}`,
+      description: `Add one of the household's own recipes. A main dish is kept for the week being planned. A starter or dessert is added to meals with set_extra. ${RECIPE_NOTES}`,
       inputSchema: object(RECIPE_FIELDS, ["name", "minutes", "ingredients", "steps"]),
       run: (input) => {
         if (!String(input.name ?? "").trim()) throw new ToolError("The dish needs a name.");
         const id = `perso-${api.now().getTime().toString(36)}`;
         const base: Meal = { id, name: "", emoji: "🍽", type: "dinner", time: "30 min", ingredients: [], months: ALL_YEAR, steps: [] };
-        api.dispatch({ type: "saveMeal", meal: { ...applyRecipe(base, input), custom: true } });
+        api.dispatch({ type: "saveMeal", meal: { ...applyRecipe(base, input), custom: true }, week: api.getState().week });
         const dish = context().catalogue.get(id);
         if (!dish) throw new ToolError("The dish could not be saved.");
         api.notify(`🤖 Nouveau plat : ${dish.name}`);
@@ -540,12 +552,14 @@ export function createTools(api: CrumbleApi): Tool[] {
     tool({
       name: "delete_own_dish",
       title: "Supprimer un plat de la maison",
-      description: "Delete one of the household's own dishes. It disappears from plans and habits. Built-in dishes can't be deleted, only passed on.",
+      description: "Delete one of the household's own dishes from the recipe list, plans and habits. Use set_dish_preference to hide a built-in dish.",
       inputSchema: object({ dish_id: dishId }, ["dish_id"]),
       annotations: { consequentialHint: true },
       run: (input) => {
         const dish = getDish(context().catalogue, input.dish_id);
-        if (!dish.custom) throw new ToolError(`${dish.name} is built in: pass on it with set_dish_preference instead, or reset_dish to undo changes.`);
+        if (!dish.custom) {
+          throw new ToolError(`${dish.name} is built in. Use set_dish_preference to hide it or reset_dish to restore its recipe.`);
+        }
         api.dispatch({ type: "deleteMeal", id: dish.id });
         api.notify(`🤖 Plat supprimé : ${dish.name}`);
         return { deleted: dish.name };
@@ -569,7 +583,7 @@ export function createTools(api: CrumbleApi): Tool[] {
       name: "generate_week_plan",
       title: "Tirer le planning",
       description:
-        "Draw a new plan for the week from the liked dishes, the household's habits and settings. Meals that are locked are kept; every other meal is replaced.",
+        "Draw a plan from the dishes kept for the requested week, the household's habits and settings. Locked meals stay in place.",
       inputSchema: object({ week }),
       annotations: { consequentialHint: true },
       run: (input) => {

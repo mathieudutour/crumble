@@ -7,4 +7,4 @@ import type { Swipe } from "./swipes";
 export type AppState = Household & { swipes: Swipe[] };
 
 /** `undo` only exists on this phone: it undoes this phone's last swipe, never the other person's. */
-export type Action = HouseholdAction | { type: "undo" };
+export type Action = HouseholdAction | ({ type: "swipe" } & Swipe) | { type: "undo" };

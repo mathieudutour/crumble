@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeCatalogue } from "../lib/catalogue";
-import { freshHousehold, householdReducer } from "../shared/household";
-import type { Action, AppState } from "../store/store";
+import { freshHousehold, householdReducer, type HouseholdAction } from "../shared/household";
+import type { AppState } from "../store/store";
 import { createTools, type Tool } from "./tools";
 
 // Thursday 12 November 2026: "this" week starts on the 9th, "next" on the 16th.
@@ -19,8 +19,8 @@ function setup() {
   const notices: string[] = [];
   const tools = createTools({
     getState: () => state,
-    dispatch: (action: Action) => {
-      if (action.type !== "undo") state = { ...householdReducer(state, action), swipes: state.swipes };
+    dispatch: (action: HouseholdAction) => {
+      state = { ...householdReducer(state, action), swipes: state.swipes };
     },
     notify: (message) => notices.push(message),
     now: () => NOW,
@@ -51,14 +51,37 @@ describe("WebMCP tools", () => {
   });
 
   it("plan a week from liked dishes", async () => {
-    const { call, notices } = setup();
+    const { call, notices, state } = setup();
     expect(await call("get_week_plan")).toMatchObject({ plan: null, can_generate: false });
     await expect(call("generate_week_plan")).rejects.toThrow(/Not enough liked dishes/);
     await likeEnough(call);
+    const discarded = Object.keys(state().weeklyChoices[NEXT]!)[0]!;
+    await call("set_dish_preference", { dish_id: discarded, preference: "discard" });
     const plan = await call("generate_week_plan");
     expect(plan.days).toHaveLength(7);
     expect(plan.days[2].soir).toMatchObject({ status: "cook", dish_id: "pesto", habit: true });
+    const cooks = state().plans[NEXT]!.slots.flatMap((slot) => slot.kind === "cook" && !slot.habit ? [slot.mealId] : []);
+    expect(cooks.length).toBeGreaterThan(0);
+    for (const id of cooks) {
+      expect(id).not.toBe(discarded);
+      expect(state().weeklyChoices[NEXT]?.[id]).toBe("liked");
+    }
     expect(notices).toContain("🤖 Nouveau planning");
+    expect(await call("get_week_plan", { week: "this" })).toMatchObject({ plan: null, can_generate: false });
+    await expect(call("generate_week_plan", { week: "this" })).rejects.toThrow(/Not enough liked dishes/);
+    expect(await call("get_week_plan", { week: "next" })).toMatchObject({ out_of_date: false });
+  });
+
+  it("passes on a dish for one week and discards it across weeks", async () => {
+    const { call, state } = setup();
+    const dish_id = "tartiflette";
+    await call("set_dish_preference", { dish_id, preference: "pass", week: "this" });
+    expect(state().week).toBe(NEXT);
+    expect((await call("search_dishes", { query: "tartiflette", week: "this" })).dishes[0].household).toBe("passed");
+    expect((await call("search_dishes", { query: "tartiflette", week: "next" })).dishes[0].household).toBe("not decided");
+    await call("set_dish_preference", { dish_id, preference: "discard" });
+    expect((await call("search_dishes", { query: "tartiflette", week: "this" })).dishes).toEqual([]);
+    expect((await call("search_dishes", { household: "discarded", week: "next" })).dishes[0].id).toBe(dish_id);
   });
 
   it("change, move and lock meals, refusing dishes that don't fit", async () => {

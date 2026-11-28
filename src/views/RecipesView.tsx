@@ -7,9 +7,9 @@ import { useUi } from "../components/UiProvider";
 import type { Course, Meal } from "../data/types";
 import { courseOf } from "../lib/catalogue";
 import { typeLabel } from "../lib/format";
-import { shuffle } from "../lib/random";
 import { isInSeason } from "../lib/season";
 import { seasonMonthOf } from "../lib/week";
+import type { WeeklyChoice } from "../shared/household";
 import { useStore } from "../store/StoreProvider";
 import { fitsHousehold } from "../store/selectors";
 
@@ -38,35 +38,31 @@ const GROUPS: { course: Course; title: string; add: string; empty: string }[] = 
 function RecipeRow({ meal }: { meal: Meal }) {
   const { state, dispatch } = useStore();
   const { openRecipe, openSheet, toast } = useUi();
-  const liked = state.liked.includes(meal.id);
-  const noped = state.noped.includes(meal.id);
-  const choose = (keep: boolean) => {
-    dispatch({ type: keep ? "like" : "unlike", id: meal.id });
-    toast(keep ? `Gardé : ${meal.name}` : `Écarté : ${meal.name}`, () =>
-      dispatch(
-        liked
-          ? { type: "like", id: meal.id }
-          : noped
-            ? { type: "unlike", id: meal.id }
-            : { type: "unswipe", id: meal.id },
-      ),
+  const { week } = state;
+  const choice = state.weeklyChoices[week]?.[meal.id];
+  const discarded = state.discarded.includes(meal.id);
+  const choose = (next: WeeklyChoice) => {
+    dispatch({ type: "setWeeklyChoice", week, id: meal.id, choice: next });
+    toast(`${next === "liked" ? "Gardé" : "Passé"} cette semaine · ${meal.name}`, () =>
+      dispatch({ type: "setWeeklyChoice", week, id: meal.id, choice: choice ?? null, ifChoice: next }),
     );
   };
   const notes = [
     meal.course ? "" : typeLabel(meal),
     meal.custom ? "de la maison" : "",
-    liked ? "♥ gardé" : "",
+    !discarded && choice === "liked" ? "♥ gardé cette semaine" : "",
+    !discarded && choice === "passed" ? "passé cette semaine" : "",
     !isInSeason(meal, seasonMonthOf(state.week)) ? "hors saison" : "",
     !fitsHousehold(state, meal) ? "mis de côté par tes réglages" : "",
   ].filter(Boolean);
   const badges = [state.ratings[meal.id] === 1 ? "😋" : "", state.kidsLike[meal.id] ? "🧒" : ""].join("");
   // Main dishes are kept or set aside, as in the cards. Starters and desserts aren't swiped.
   const actions: SwipeAction[] =
-    meal.course || meal.type === "fixed"
+    discarded || meal.course || meal.type === "fixed"
       ? []
       : [
-          ...(liked ? [] : [{ label: "Garder", tone: "accent" as const, run: () => choose(true) }]),
-          ...(noped ? [] : [{ label: "Écarter", tone: "danger" as const, run: () => choose(false) }]),
+          ...(choice === "liked" ? [] : [{ label: "Garder", tone: "accent" as const, run: () => choose("liked") }]),
+          ...(choice === "passed" ? [] : [{ label: "Passer", tone: "neutral" as const, run: () => choose("passed") }]),
         ];
   const row = (
     <div className="pick">
@@ -82,13 +78,26 @@ function RecipeRow({ meal }: { meal: Meal }) {
           )}
         </span>
       </button>
-      <button
-        className="round small add-to-plan"
-        aria-label={`Ajouter ${meal.name} au planning`}
-        onClick={() => openSheet((close) => <AddToPlanSheet mealId={meal.id} onClose={close} />)}
-      >
-        +
-      </button>
+      {discarded ? (
+        <button
+          className="pill"
+          aria-label={`Réintégrer ${meal.name}`}
+          onClick={() => {
+            dispatch({ type: "setDiscarded", id: meal.id, value: false });
+            toast(`Réintégré · ${meal.name}`, () => dispatch({ type: "setDiscarded", id: meal.id, value: true }));
+          }}
+        >
+          Réintégrer
+        </button>
+      ) : (
+        <button
+          className="round small add-to-plan"
+          aria-label={`Ajouter ${meal.name} au planning`}
+          onClick={() => openSheet((close) => <AddToPlanSheet mealId={meal.id} onClose={close} />)}
+        >
+          +
+        </button>
+      )}
     </div>
   );
   return actions.length ? <SwipeRow actions={actions}>{row}</SwipeRow> : row;
@@ -99,7 +108,8 @@ export function RecipesView() {
   const { state, catalogue, dispatch } = useStore();
   const { openSheet } = useUi();
   const [query, setQuery] = useState("");
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetWeek, setResetWeek] = useState<string | null>(null);
+  const confirmReset = resetWeek === state.week;
   const words = normalize(query).split(/\s+/).filter(Boolean);
   const recipes = catalogue.all
     .filter((m) => {
@@ -107,7 +117,7 @@ export function RecipesView() {
       return words.every((w) => text.includes(w));
     })
     .sort((a, b) => a.name.localeCompare(b.name, "fr"));
-  const noped = recipes.filter((m) => state.noped.includes(m.id));
+  const discarded = recipes.filter((m) => state.discarded.includes(m.id));
 
   return (
     <>
@@ -120,7 +130,7 @@ export function RecipesView() {
         onChange={(e) => setQuery(e.target.value)}
       />
       {GROUPS.map(({ course, title, add, empty }) => {
-        const meals = recipes.filter((m) => courseOf(m) === course && !state.noped.includes(m.id));
+        const meals = recipes.filter((m) => courseOf(m) === course && !state.discarded.includes(m.id));
         if (words.length && !meals.length) return null;
         return (
           <section key={course} className="recipe-group">
@@ -143,35 +153,30 @@ export function RecipesView() {
           </section>
         );
       })}
-      {(noped.length > 0 || !words.length) && (
+      {(discarded.length > 0 || !words.length) && (
         <section className="recipe-group">
-          <h2 className="section-title">Écartés ({noped.length})</h2>
-          {noped.length ? (
-            noped.map((meal) => <RecipeRow key={meal.id} meal={meal} />)
+          <h2 className="section-title">Écartés définitivement ({discarded.length})</h2>
+          {discarded.length ? (
+            discarded.map((meal) => <RecipeRow key={meal.id} meal={meal} />)
           ) : (
-            <p className="note">Les plats que tu écartes dans les cartes arrivent ici.</p>
+            <p className="note">Aucun plat écarté définitivement.</p>
           )}
         </section>
       )}
       {words.length > 0 && !recipes.length && <p className="note spaced">Aucune recette ne correspond.</p>}
 
       {!words.length && (
-        <>
-          <button
-            className={`cta ghost reset${confirmReset ? " armed" : ""}`}
-            onClick={() => {
-              if (!confirmReset) return setConfirmReset(true);
-              dispatch({ type: "resetChoices", order: shuffle(catalogue.swipeable.map((m) => m.id)) });
-              setConfirmReset(false);
-            }}
-            onBlur={() => setConfirmReset(false)}
-          >
-            {confirmReset ? "Sûr ? Touche encore pour tout revoir" : "Recommencer mes choix"}
-          </button>
-          <p className="note spaced">
-            Remet tous les plats dans les cartes. Les plannings, notes et recettes ajoutées restent.
-          </p>
-        </>
+        <button
+          className={`cta ghost reset${confirmReset ? " armed" : ""}`}
+          onClick={() => {
+            if (!confirmReset) return setResetWeek(state.week);
+            dispatch({ type: "resetWeeklyChoices", week: state.week });
+            setResetWeek(null);
+          }}
+          onBlur={() => setResetWeek(null)}
+        >
+          {confirmReset ? "Confirmer la remise à zéro" : "Recommencer les choix de la semaine"}
+        </button>
       )}
     </>
   );

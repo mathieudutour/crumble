@@ -375,6 +375,15 @@ h2 {
   gap: 22px;
 }
 
+.deck-discard {
+  align-self: center;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--nope);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .round {
   width: 64px;
   height: 64px;

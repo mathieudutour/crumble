@@ -11,6 +11,7 @@ import {
 import { applyOnServer, receive, visibleState, type ClientSync, type Envelope, type ServerState } from "./sync";
 
 const WEEK = "2026-11-16";
+const NEXT = "2026-11-23";
 const catalogue = makeCatalogue();
 
 function household(): Household {
@@ -90,10 +91,23 @@ describe("sync", () => {
 
   it("applies an action resent after a reconnect only once", () => {
     const net = network();
-    const a = net.act("a", { type: "swipe", id: "tartiflette", liked: true });
+    const a = net.act("a", { type: "setWeeklyChoice", week: WEEK, id: "tartiflette", choice: "liked" });
     expect(net.deliver(a)).toMatchObject({ t: "applied" });
     expect(net.deliver(a)).toEqual({ t: "duplicate", id: a.id });
     expect(net.server().version).toBe(1);
+  });
+
+  it("applies a delayed swipe to the week it was made for", () => {
+    const net = network();
+    const offline = net.act("a", { type: "setWeeklyChoice", week: WEEK, id: "tartiflette", choice: "passed" });
+    net.deliver(net.act("b", { type: "setWeek", week: NEXT }));
+    net.deliver(net.act("b", { type: "setWeeklyChoice", week: NEXT, id: "tartiflette", choice: "liked" }));
+    net.deliver(offline);
+    expect(net.server().household.weeklyChoices).toEqual({
+      [WEEK]: { tartiflette: "passed" },
+      [NEXT]: { tartiflette: "liked" },
+    });
+    expect(visibleState(net.phones.a)).toEqual(visibleState(net.phones.b));
   });
 
   it("rejects malformed actions without touching the household", () => {
@@ -111,7 +125,7 @@ describe("sync", () => {
 
   it("asks for a snapshot when it missed a change", () => {
     const sync: ClientSync = { confirmed: household(), version: 3, pending: [] };
-    expect(receive(sync, { t: "applied", version: 5, id: "z", action: { type: "reviewNoped" } }).resync).toBe(true);
+    expect(receive(sync, { t: "applied", version: 5, id: "z", action: { type: "reviewPassed", week: WEEK } }).resync).toBe(true);
   });
 });
 
@@ -120,12 +134,24 @@ describe("normalizeHousehold", () => {
     expect(normalizeHousehold("nope", WEEK).week).toBe(WEEK);
     expect(normalizeHousehold({ week: "2026-11-13" }, WEEK).week).toBe("2026-11-09"); // a Friday snaps to its Monday
     const state = normalizeHousehold(
-      { liked: ["poulet", "not-a-meal", 3], diners: "x", settings: { weeknightMinutes: "x" } },
+      {
+        weeklyChoices: { [WEEK]: { poulet: "liked", "not-a-meal": "liked", cabillaud: 3 } },
+        diners: "x",
+        settings: { weeknightMinutes: "x" },
+      },
       WEEK,
     );
-    expect(state.liked).toEqual(["poulet"]);
+    expect(state.weeklyChoices).toEqual({ [WEEK]: { poulet: "liked" } });
     expect(state.diners).toHaveLength(14);
     expect(state.settings.weeknightMinutes).toBe(45);
+  });
+
+  it("keeps old plans and starts fresh when global swipes have no week", () => {
+    const { weeklyChoices: _, discarded: _discarded, ...saved } = household();
+    const state = normalizeHousehold({ ...saved, liked: ["poulet"], noped: ["tartiflette"] }, WEEK);
+    expect(state.weeklyChoices).toEqual({});
+    expect(state.discarded).toEqual([]);
+    expect(state.plans).toEqual(saved.plans);
   });
 });
 
@@ -176,7 +202,7 @@ describe("starters and desserts", () => {
     const own = makeCatalogue(state.customMeals);
     expect(own.get(mousse.id)?.course).toBe("dessert");
     expect(own.swipeable.some((m) => m.id === mousse.id)).toBe(false);
-    expect(state.liked).not.toContain(mousse.id);
+    expect(state.weeklyChoices).toEqual({});
   });
 
   it("go with a plan saved before they existed, as the server still holds it", () => {

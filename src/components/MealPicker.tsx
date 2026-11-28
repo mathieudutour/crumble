@@ -7,6 +7,7 @@ import { DishThumb } from "./DishArt";
 import { Sheet, SheetHeader } from "./Sheet";
 
 interface Props {
+  week: string;
   slot: number;
   /** Meal currently in the slot, left out of the choices. */
   currentId?: string;
@@ -23,17 +24,19 @@ const normalize = (text: string) =>
     .toLowerCase();
 
 /** Choose what to cook in a plan slot: liked meals first, then anything else available this week. */
-export function MealPicker({ slot, currentId, onPick, onClear, onClose }: Props) {
+export function MealPicker({ week, slot, currentId, onPick, onClear, onClose }: Props) {
   const { state, catalogue } = useStore();
   const [query, setQuery] = useState("");
-  const recent = recentMeals(state);
+  const recent = recentMeals(state, week);
+  const choices = state.weeklyChoices[week];
+  const weekState = { ...state, week };
 
   const matches = (meal: Meal) =>
     meal.id !== currentId && fitsSlot(meal, slot) && normalize(meal.name).includes(normalize(query));
   const byName = (a: Meal, b: Meal) => a.name.localeCompare(b.name, "fr");
-  const available = catalogue.swipeable.filter((m) => isAvailable(state, m) && matches(m));
-  const liked = available.filter((m) => state.liked.includes(m.id)).sort(byName);
-  const others = available.filter((m) => !state.liked.includes(m.id)).sort(byName);
+  const available = catalogue.swipeable.filter((m) => isAvailable(weekState, m) && matches(m));
+  const liked = available.filter((m) => choices?.[m.id] === "liked").sort(byName);
+  const others = available.filter((m) => choices?.[m.id] !== "liked").sort(byName);
   const habits = catalogue.all.filter((m) => m.type === "fixed" && matches(m));
 
   const row = (meal: Meal) => {
@@ -74,7 +77,7 @@ export function MealPicker({ slot, currentId, onPick, onClear, onClose }: Props)
             Ne rien prévoir
           </button>
         )}
-        {liked.length > 0 && <h5>Tes plats gardés</h5>}
+        {liked.length > 0 && <h5>Plats gardés pour cette semaine</h5>}
         {liked.map(row)}
         {others.length > 0 && <h5>Autres plats de saison</h5>}
         {others.map(row)}

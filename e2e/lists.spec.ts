@@ -45,13 +45,13 @@ test("ticking a shopping item sinks it", async ({ page }) => {
   await expect(page.locator(".item.done .nm", { hasText: name })).toBeVisible();
 });
 
-test("a dish is set aside with a swipe, and « Annuler » brings it back", async ({ page }) => {
+test("a recipe swipe passes on the dish for the week, and « Annuler » clears the choice", async ({ page }) => {
   await page.goto("/#recettes");
-  const kept = page.getByRole("heading", { name: /Écartés/ });
-  const before = await kept.innerText();
-  await (await finger(page)).swipeLeft(page.locator(".swipe-row").first(), 300);
-  await expect(page.locator(".toast")).toContainText("Écarté");
-  await expect(kept).not.toHaveText(before);
+  const row = page.locator(".swipe-row").first();
+  await (await finger(page)).swipeLeft(row, 300);
+  await expect(page.locator(".toast")).toContainText("Passé cette semaine");
+  await expect(row).toContainText("passé cette semaine");
+  await expect(page.getByRole("heading", { name: "Écartés définitivement (0)" })).toBeAttached();
   await page.locator(".toast button", { hasText: "Annuler" }).click();
-  await expect(kept).toHaveText(before);
+  await expect(row).not.toContainText("passé cette semaine");
 });

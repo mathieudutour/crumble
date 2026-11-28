@@ -5,6 +5,7 @@ import { defaultWeek, mondayOf } from "../lib/week";
 import {
   freshHousehold,
   householdReducer,
+  isHouseholdAction,
   normalizeHousehold,
   type Household,
   type HouseholdAction,
@@ -66,7 +67,9 @@ function load(): Persisted {
         sync: sync && {
           key: sync.key,
           version: Number.isInteger(sync.version) ? sync.version : -1,
-          pending: Array.isArray(sync.pending) ? sync.pending : [],
+          pending: Array.isArray(sync.pending)
+            ? sync.pending.filter((e: Partial<Envelope> | null) => typeof e?.id === "string" && isHouseholdAction(e.action))
+            : [],
           joined: sync.joined === true,
         },
       };
@@ -139,13 +142,19 @@ export class AppStore {
     if (action.type === "undo") {
       const { swipes, undo } = popUndo(this.swipes, this.view);
       this.swipes = swipes;
-      shared = undo && { type: "unswipe", id: undo.id };
+      shared = undo && { type: "setWeeklyChoice", week: undo.week, id: undo.id, choice: null, ifChoice: undo.choice };
+    } else if (action.type === "swipe") {
+      const { week, id, choice } = action;
+      this.swipes = [...this.swipes, { week, id, choice }];
+      shared = { type: "setWeeklyChoice", week, id, choice };
     } else {
       shared = action;
-      if (action.type === "swipe") this.swipes = [...this.swipes, { id: action.id, liked: action.liked }];
-      if (action.type === "reviewNoped" || action.type === "resetChoices") this.swipes = [];
-      if (action.type === "like" || action.type === "unlike")
-        this.swipes = this.swipes.filter((swipe) => swipe.id !== action.id);
+      if (action.type === "resetWeeklyChoices") this.swipes = this.swipes.filter((swipe) => swipe.week !== action.week);
+      if (action.type === "reviewPassed")
+        this.swipes = this.swipes.filter((swipe) => swipe.week !== action.week || swipe.choice !== "passed");
+      if (action.type === "setWeeklyChoice")
+        this.swipes = this.swipes.filter((swipe) => swipe.week !== action.week || swipe.id !== action.id);
+      if (action.type === "setPlan") this.swipes = this.swipes.filter((swipe) => swipe.week >= action.keepFrom);
     }
     if (shared) this.apply(shared);
     else this.update();
@@ -215,7 +224,9 @@ export class AppStore {
 
   /** The planned week never lags behind: once a week is over, plan the current one. */
   private keepWeekCurrent() {
-    if (this.view.week < mondayOf(new Date())) this.apply({ type: "setWeek", week: defaultWeek() });
+    if ((!this.key || this.joined) && this.view.week < mondayOf(new Date())) {
+      this.apply({ type: "setWeek", week: defaultWeek() });
+    }
   }
 
   private connect() {
@@ -262,6 +273,7 @@ export class AppStore {
   }
 
   private checkConnection() {
+    this.keepWeekCurrent();
     if (!this.key) return;
     if (this.socket) return this.ping();
     clearTimeout(this.reconnectTimer);

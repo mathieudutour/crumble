@@ -3,7 +3,7 @@ import { applyDiners } from "../lib/planEdit";
 import { lockedSlots, makePlan, SLOT_COUNT, type Plan, type PlanSlot } from "../lib/planning";
 import { addDays, mondayOf } from "../lib/week";
 import type { HouseholdAction } from "../shared/household";
-import { fitsHousehold, likedMeals, planKey, preferencesOf } from "./selectors";
+import { activeHabits, fitsHousehold, likedMeals, planKey, preferencesOf } from "./selectors";
 import type { AppState } from "./types";
 
 /** History kept, in weeks. */
@@ -19,7 +19,7 @@ export function drawPlan(state: AppState, catalogue: Catalogue, now = new Date()
     candidates: likedMeals(state, catalogue),
     diners: state.diners,
     // A habit is skipped while its dish doesn't fit the household (an allergy, a diet).
-    habits: state.settings.habits.filter((h) => {
+    habits: activeHabits(state).filter((h) => {
       const meal = catalogue.get(h.mealId);
       return !!meal && fitsHousehold(state, meal);
     }),
@@ -45,8 +45,9 @@ export function drawPlan(state: AppState, catalogue: Catalogue, now = new Date()
 /** Free meals where someone is home, and the household's habits: a plan with nothing drawn. */
 export function emptySlots(state: AppState, catalogue: Catalogue): Plan {
   const none: PlanSlot[] = Array.from({ length: SLOT_COUNT }, () => ({ kind: "none" }));
+  const habits = activeHabits(state);
   const habitFor = (slot: number) => {
-    const habit = state.settings.habits.find((h) => h.slot === slot);
+    const habit = habits.find((h) => h.slot === slot);
     const meal = habit && catalogue.get(habit.mealId);
     return meal && fitsHousehold(state, meal) ? meal : undefined;
   };

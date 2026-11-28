@@ -1,25 +1,33 @@
-import type { Household } from "../shared/household";
+import type { Household, WeeklyChoice } from "../shared/household";
 
 /** A swipe made on this phone, kept for undo. */
 export interface Swipe {
+  week: string;
   id: string;
-  liked: boolean;
+  choice: WeeklyChoice;
 }
 
 export const isSwipe = (value: unknown): value is Swipe =>
-  !!value && typeof (value as Swipe).id === "string" && typeof (value as Swipe).liked === "boolean";
+  !!value &&
+  typeof (value as Swipe).week === "string" &&
+  typeof (value as Swipe).id === "string" &&
+  ((value as Swipe).choice === "liked" || (value as Swipe).choice === "passed");
 
 /**
- * The swipe undo reverts: this phone's latest one that still stands. Swipes another phone has since overridden
- * (both people deciding on the same card at once) are skipped, so undo never reverts someone else's decision.
+ * This phone's latest swipe in the selected week that still stands. Other weeks keep their own undo history.
  */
 export function popUndo(
   swipes: readonly Swipe[],
-  state: Pick<Household, "liked" | "noped">,
+  state: Pick<Household, "week" | "weeklyChoices" | "discarded">,
 ): { swipes: Swipe[]; undo?: Swipe } {
-  const rest = [...swipes];
-  for (let swipe = rest.pop(); swipe; swipe = rest.pop()) {
-    if ((swipe.liked ? state.liked : state.noped).includes(swipe.id)) return { swipes: rest, undo: swipe };
+  const choices = state.weeklyChoices[state.week];
+  const rest = swipes.filter(
+    (swipe) => swipe.week !== state.week || (choices?.[swipe.id] === swipe.choice && !state.discarded.includes(swipe.id)),
+  );
+  const index = rest.findLastIndex((swipe) => swipe.week === state.week);
+  if (index >= 0) {
+    const [undo] = rest.splice(index, 1);
+    return { swipes: rest, undo };
   }
   return { swipes: rest };
 }

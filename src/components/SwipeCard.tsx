@@ -101,7 +101,7 @@ export function SwipeCard({ meal, depth, ref, onTap, onSwipe }: Props) {
           MIAM
         </div>
         <div ref={nopeStamp} className="stamp nope">
-          BOF
+          PASSER
         </div>
       </div>
       <div className="body">

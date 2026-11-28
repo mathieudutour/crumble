@@ -56,7 +56,11 @@ test("a shared household: the second phone joins and sees what an agent does", a
     params: { name: "set_dish_preference", arguments: { dish_id: dish.id, preference: "like" } },
   });
   expect(kept.ok()).toBe(true);
-  await expect(b.locator(".toast")).toContainText(`Hermes · ${dish.name} : gardé`);
+  await expect(b.locator(".toast")).toContainText(`Hermes · ${dish.name} · gardé pour la semaine`);
+  await expect.poll(() => b.evaluate((id) => {
+    const { household } = JSON.parse(localStorage.getItem("crumble/v1")!);
+    return household.weeklyChoices[household.week]?.[id];
+  }, dish.id)).toBe("liked");
   expect((await mcp({ id: 3, method: "tools/list" }, "nope.nope")).status()).toBe(401);
 });
 
