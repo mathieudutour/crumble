@@ -2,6 +2,12 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 /** Keeps dishes until the plan can be made, makes it, and lands on « Planning ». */
 export async function makePlan(page: Page) {
+  await chooseEnoughDishes(page);
+  await page.locator(".cta", { hasText: "Créer mon planning" }).click();
+  await expect(page).toHaveURL(/#planning$/);
+}
+
+export async function chooseEnoughDishes(page: Page) {
   await page.goto("/");
   const cta = page.locator(".cta", { hasText: /Créer mon planning|Encore/ });
   for (let i = 0; i < 60 && !(await cta.innerText()).includes("Créer"); i++) {
@@ -9,8 +15,7 @@ export async function makePlan(page: Page) {
     // The card flies off before the next one can be decided.
     await page.waitForTimeout(80);
   }
-  await page.locator(".cta", { hasText: "Créer mon planning" }).click();
-  await expect(page).toHaveURL(/#planning$/);
+  await expect(page.getByRole("button", { name: /Créer mon planning/ })).toBeEnabled();
 }
 
 /** A finger on the screen, through the DevTools protocol (Chromium). */
