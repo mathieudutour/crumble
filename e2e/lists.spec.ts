@@ -16,6 +16,26 @@ test("a planned dish is taken off with a swipe, and « Annuler » puts it back",
   await expect(page.locator(".day .what", { hasText: dish }).first()).toBeVisible();
 });
 
+test("an empty meal's plus stays in its row and opens the dish picker", async ({ page }) => {
+  const planned = page.locator(".day .swipe-row").first();
+  // Removing the dish removes its swipe row, so locate the replacement by its stable meal slot.
+  const slot = await planned.evaluate((element) => {
+    const meal = element.closest(".meal")!;
+    return [...document.querySelectorAll(".day .meal")].indexOf(meal);
+  });
+  await (await finger(page)).swipeLeft(planned, 120);
+  await planned.getByRole("button", { name: "Retirer" }).click();
+
+  const picker = page.locator(".day .meal").nth(slot).getByRole("button", { name: /Choisir un plat/ });
+  await expect(picker).toBeVisible();
+  const plus = await picker.locator(".thumb").boundingBox();
+  const row = await picker.boundingBox();
+  expect(plus!.y).toBeGreaterThanOrEqual(row!.y);
+  expect(plus!.y + plus!.height).toBeLessThanOrEqual(row!.y + row!.height);
+  await picker.locator(".thumb").tap();
+  await expect(page.getByRole("dialog", { name: /Que manger/ })).toBeVisible();
+});
+
 test("« Changer » from a swipe opens the dish picker", async ({ page }) => {
   const row = page.locator(".day .swipe-row").first();
   await (await finger(page)).swipeLeft(row, 120);

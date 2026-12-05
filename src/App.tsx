@@ -54,7 +54,7 @@ export function App() {
 
   return (
     <div className="app">
-      <header>
+      <header className="app-header">
         <h1>Crumble</h1>
         <span className="month">
           {monthTitle(seasonMonthOf(state.week))}

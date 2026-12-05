@@ -210,7 +210,7 @@ function SlotRow({
       <div className={`meal${moving === slot ? " moving" : target ? "" : " dimmed"}`}>
         <div className="when">{when}</div>
         <div className="meal-row static">
-          {meal ? <DishThumb meal={meal} /> : <span className="thumb empty" aria-hidden="true" />}
+          {meal ? <DishThumb meal={meal} /> : <span className="thumb placeholder" aria-hidden="true" />}
           <span className="meal-main">
             <span className="what">
               {title ?? (
@@ -235,7 +235,7 @@ function SlotRow({
       <div className="meal">
         <div className="when">{when}</div>
         <div className="meal-row static">
-          <span className="thumb empty" aria-hidden="true" />
+          <span className="thumb placeholder" aria-hidden="true" />
           <span className="what note">
             {entry.kind === "none" ? "Personne à la maison" : "Libre"}
           </span>
@@ -264,7 +264,7 @@ function SlotRow({
       {meal ? (
         <DishThumb meal={meal} />
       ) : (
-        <span className="thumb empty" aria-hidden="true">
+        <span className="thumb placeholder" aria-hidden="true">
           +
         </span>
       )}
