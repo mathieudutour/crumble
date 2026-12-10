@@ -37,8 +37,9 @@ test("an empty meal's plus stays in its row and opens the dish picker", async ({
   const row = await picker.boundingBox();
   expect(plus!.y).toBeGreaterThanOrEqual(row!.y);
   expect(plus!.y + plus!.height).toBeLessThanOrEqual(row!.y + row!.height);
-  await picker.locator(".thumb").tap();
-  await expect(page.getByRole("dialog", { name: /Que manger/ })).toBeVisible();
+  // A click (not a raw tap at the thumb's coordinates) waits until the « Annuler » toast no longer covers the row.
+  await picker.click();
+  await expect(page.locator(".sheet h2")).toContainText("Que manger");
 });
 
 test("« Changer » from a swipe opens the dish picker", async ({ page }) => {
