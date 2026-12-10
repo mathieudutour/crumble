@@ -7,8 +7,12 @@ const ALL = [...MEALS, ...Object.values(FIXED_MEALS)];
 
 describe("data", () => {
   it("gives every meal a recipe, and every recipe a meal", () => {
-    expect(ALL.filter((m) => !RECIPES[m.id]?.length).map((m) => m.id)).toEqual([]);
-    expect(Object.keys(RECIPES).filter((id) => !ALL.some((m) => m.id === id))).toEqual([]);
+    expect(ALL.filter((m) => !RECIPES[m.id]?.length).map((m) => m.id)).toEqual(
+      [],
+    );
+    expect(
+      Object.keys(RECIPES).filter((id) => !ALL.some((m) => m.id === id)),
+    ).toEqual([]);
   });
 
   it("only lists seasons for known meals, with valid months", () => {
@@ -26,5 +30,14 @@ describe("data", () => {
 
   it("marks every quiche as a lunch", () => {
     expect(MEALS.filter((m) => m.quiche && m.type !== "lunch")).toEqual([]);
+  });
+
+  it("keeps recipe steps measurable, with no vague amounts", () => {
+    const vague =
+      /\b(un peu|un filet|une noix|quelques|à volonté|si tu aimes|à hauteur|recouvre)\b|sel, poivre/i;
+    const found = Object.entries(RECIPES).flatMap(([id, steps]) =>
+      steps.filter((step) => vague.test(step)).map((step) => `${id}: ${step}`),
+    );
+    expect(found).toEqual([]);
   });
 });
