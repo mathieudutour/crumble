@@ -40,4 +40,15 @@ describe("data", () => {
     );
     expect(found).toEqual([]);
   });
+
+  it("leaves utensil sizes out of recipe steps", () => {
+    const sized =
+      /\b(cocotte|casserole|poêle|sauteuse|plat|moule|marmite|faitout|wok|ramequins?\}?)\b[^.,;:]{0,25}?\b\d+(,\d+)? ?(cm|L)\b(?!\})/;
+    const found = Object.entries(RECIPES).flatMap(([id, steps]) =>
+      steps
+        .filter((step) => sized.test(step.replace(/\{[^}]*\}/g, "")))
+        .map((step) => `${id}: ${step}`),
+    );
+    expect(found).toEqual([]);
+  });
 });
